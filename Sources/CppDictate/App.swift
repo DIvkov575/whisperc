@@ -68,17 +68,22 @@ final class MenuBarController: NSObject, NSApplicationDelegate {
         ) { [weak self] in
             self?.toggleRecording(mode: "raw")
         }
-        // Esc -> cancel active recording
-        hotkeys.register(
-            id: 3,
-            keyCode: UInt32(kVK_Escape),
-            modifiers: 0
-        ) { [weak self] in
-            guard let self, self.transcriber.isRecording else { return }
+        // NOTE: Esc (id: 3) is ONLY registered while recording is active so it never swallows Esc globally.
+    }
+
+    private func enableEscapeCancel() {
+        hotkeys.register(id: 3, keyCode: UInt32(kVK_Escape), modifiers: 0) { [weak self] in
+            guard let self else { return }
+            self.disableEscapeCancel()
+            guard self.transcriber.isRecording else { return }
             self.transcriber.cancelRecording()
             self.statusLine.title = "Status: Cancelled"
             self.setIcon("chevron.left.forwardslash.chevron.right", tint: nil)
         }
+    }
+
+    private func disableEscapeCancel() {
+        hotkeys.unregister(id: 3)
     }
 
     private func setIcon(_ symbol: String, tint: NSColor?) {
@@ -92,6 +97,7 @@ final class MenuBarController: NSObject, NSApplicationDelegate {
     private func toggleRecording(mode: String) {
         if busy { return }
         if transcriber.isRecording {
+            disableEscapeCancel()
             busy = true
             let modeToUse = activeMode
             statusLine.title = "Status: Transcribing..."
@@ -133,9 +139,11 @@ final class MenuBarController: NSObject, NSApplicationDelegate {
             activeMode = mode
             do {
                 try transcriber.startRecording()
+                enableEscapeCancel()
                 statusLine.title = mode == "cpp" ? "Status: Recording (C++)..." : "Status: Recording (raw)..."
                 setIcon("mic.fill", tint: .systemRed)
             } catch {
+                disableEscapeCancel()
                 statusLine.title = "Status: Mic error"
             }
         }

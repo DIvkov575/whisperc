@@ -4,7 +4,7 @@ import Foundation
 
 @MainActor
 final class GlobalHotkeys {
-    private var hotKeyRefs: [EventHotKeyRef] = []
+    private var hotKeyRefs: [UInt32: EventHotKeyRef] = [:]
     private var eventHandler: EventHandlerRef?
     private var handlers: [UInt32: () -> Void] = [:]
 
@@ -32,17 +32,26 @@ final class GlobalHotkeys {
                 return noErr
             }, 1, &spec, selfPtr, &eventHandler)
         }
+        unregister(id: id)
         handlers[id] = action
         var ref: EventHotKeyRef?
         let sig = OSType(0x4350_4454) // 'CPDT'
         let hkID = EventHotKeyID(signature: sig, id: id)
         RegisterEventHotKey(keyCode, modifiers, hkID, GetEventDispatcherTarget(), 0, &ref)
-        if let ref { hotKeyRefs.append(ref) }
+        if let ref { hotKeyRefs[id] = ref }
+    }
+
+    func unregister(id: UInt32) {
+        if let ref = hotKeyRefs.removeValue(forKey: id) {
+            UnregisterEventHotKey(ref)
+        }
+        handlers.removeValue(forKey: id)
     }
 
     func unregisterAll() {
-        for ref in hotKeyRefs { UnregisterEventHotKey(ref) }
+        for ref in hotKeyRefs.values { UnregisterEventHotKey(ref) }
         hotKeyRefs.removeAll()
+        handlers.removeAll()
         if let eh = eventHandler {
             RemoveEventHandler(eh)
             eventHandler = nil
