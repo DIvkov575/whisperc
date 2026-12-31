@@ -1,0 +1,233 @@
+import AppKit
+import AVFoundation
+import Carbon.HIToolbox
+import Foundation
+
+@MainActor
+final class MenuBarController: NSObject, NSApplicationDelegate {
+    private var statusItem: NSStatusItem!
+    private let hotkeys = GlobalHotkeys()
+    private let transcriber = LocalAudioTranscriber()
+    private var client: DictateAuthClient?
+    private var activeMode: String = "cpp"
+    private var busy = false
+
+    private let statusLine = NSMenuItem(title: "Status: Ready", action: nil, keyEquivalent: "")
+    private let lastLine = NSMenuItem(title: "Last: —", action: nil, keyEquivalent: "")
+    private let serverLine = NSMenuItem(title: "Server: —", action: nil, keyEquivalent: "")
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.accessory)
+        if let creds = Credentials.load() {
+            client = DictateAuthClient(creds: creds)
+            serverLine.title = "Server: \(creds.endpoint.host ?? creds.endpoint.absoluteString)"
+        } else {
+            serverLine.title = "Server: NOT ENROLLED"
+        }
+
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        setIcon("chevron.left.forwardslash.chevron.right", tint: nil)
+
+        let menu = NSMenu()
+        statusLine.isEnabled = false
+        lastLine.isEnabled = false
+        serverLine.isEnabled = false
+        menu.addItem(statusLine)
+        menu.addItem(serverLine)
+        menu.addItem(lastLine)
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "C++ Dictate: Ctrl+Opt+Shift+Space", action: nil, keyEquivalent: "").isEnabled = false
+        menu.addItem(withTitle: "Raw Dictate: Ctrl+Opt+Space", action: nil, keyEquivalent: "").isEnabled = false
+        menu.addItem(.separator())
+        let testItem = NSMenuItem(title: "Test Mutual Handshake", action: #selector(testHandshake), keyEquivalent: "t")
+        testItem.target = self
+        menu.addItem(testItem)
+        let quitItem = NSMenuItem(title: "Quit CppDictate", action: #selector(quitApp), keyEquivalent: "q")
+        quitItem.target = self
+        menu.addItem(quitItem)
+        statusItem.menu = menu
+
+        // Request mic permission politely on first launch (Swift 6 safe)
+        Task.detached {
+            _ = await AVCaptureDevice.requestAccess(for: .audio)
+        }
+
+        // Ctrl+Option+Shift+Space -> C++ Dictation toggle
+        hotkeys.register(
+            id: 1,
+            keyCode: UInt32(kVK_Space),
+            modifiers: UInt32(controlKey | optionKey | shiftKey)
+        ) { [weak self] in
+            self?.toggleRecording(mode: "cpp")
+        }
+        // Ctrl+Option+Space -> Raw Dictation toggle
+        hotkeys.register(
+            id: 2,
+            keyCode: UInt32(kVK_Space),
+            modifiers: UInt32(controlKey | optionKey)
+        ) { [weak self] in
+            self?.toggleRecording(mode: "raw")
+        }
+        // Esc -> cancel active recording
+        hotkeys.register(
+            id: 3,
+            keyCode: UInt32(kVK_Escape),
+            modifiers: 0
+        ) { [weak self] in
+            guard let self, self.transcriber.isRecording else { return }
+            self.transcriber.cancelRecording()
+            self.statusLine.title = "Status: Cancelled"
+            self.setIcon("chevron.left.forwardslash.chevron.right", tint: nil)
+        }
+    }
+
+    private func setIcon(_ symbol: String, tint: NSColor?) {
+        guard let btn = statusItem?.button else { return }
+        let img = NSImage(systemSymbolName: symbol, accessibilityDescription: "CppDictate")
+        img?.isTemplate = (tint == nil)
+        btn.image = img
+        btn.contentTintColor = tint
+    }
+
+    private func toggleRecording(mode: String) {
+        if busy { return }
+        if transcriber.isRecording {
+            busy = true
+            let modeToUse = activeMode
+            statusLine.title = "Status: Transcribing..."
+            setIcon("waveform", tint: .systemOrange)
+            Task {
+                defer {
+                    self.busy = false
+                    self.setIcon("chevron.left.forwardslash.chevron.right", tint: nil)
+                }
+                do {
+                    let rawText = try await transcriber.stopAndTranscribe()
+                    guard !rawText.isEmpty else {
+                        statusLine.title = "Status: Empty audio"
+                        return
+                    }
+                    if modeToUse == "raw" || client == nil {
+                        AutoPaster.paste(rawText)
+                        lastLine.title = "Last (raw): \(rawText.prefix(40))"
+                        statusLine.title = client == nil ? "Status: Ready (not enrolled)" : "Status: Ready"
+                        return
+                    }
+                    statusLine.title = "Status: Formatting..."
+                    do {
+                        let res = try await client!.format(text: rawText, mode: "cpp")
+                        AutoPaster.paste(res.output)
+                        lastLine.title = "Last (\(Int(res.latencyMs))ms): \(res.output.prefix(40))"
+                        statusLine.title = "Status: Ready"
+                    } catch {
+                        // Safe fallback: paste raw transcript if server/auth unavailable
+                        AutoPaster.paste(rawText)
+                        lastLine.title = "Last (fallback): \(rawText.prefix(36))"
+                        statusLine.title = "Status: Server error (\(error.localizedDescription.prefix(32)))"
+                    }
+                } catch {
+                    statusLine.title = "Status: Error (\(error.localizedDescription.prefix(36)))"
+                }
+            }
+        } else {
+            activeMode = mode
+            do {
+                try transcriber.startRecording()
+                statusLine.title = mode == "cpp" ? "Status: Recording (C++)..." : "Status: Recording (raw)..."
+                setIcon("mic.fill", tint: .systemRed)
+            } catch {
+                statusLine.title = "Status: Mic error"
+            }
+        }
+    }
+
+    @objc private func testHandshake() {
+        guard let client else {
+            statusLine.title = "Status: Not enrolled"
+            return
+        }
+        statusLine.title = "Status: Handshaking..."
+        Task {
+            do {
+                let s = try await client.handshake()
+                statusLine.title = "Status: Verified (\(s.model))"
+            } catch {
+                statusLine.title = "Status: Auth failed"
+            }
+        }
+    }
+
+    @objc private func quitApp() {
+        hotkeys.unregisterAll()
+        NSApp.terminate(nil)
+    }
+}
+
+@main
+struct CppDictateMain {
+    static func main() {
+        let args = Array(CommandLine.arguments.dropFirst())
+        if let first = args.first, first.hasPrefix("--") {
+            Task.detached {
+                do {
+                    try await runCLI(args)
+                    exit(0)
+                } catch {
+                    fputs("ERROR: \(error.localizedDescription)\n", stderr)
+                    exit(1)
+                }
+            }
+            dispatchMain()
+        }
+        MainActor.assumeIsolated {
+            let app = NSApplication.shared
+            let delegate = MenuBarController()
+            app.delegate = delegate
+            withExtendedLifetime(delegate) {
+                app.run()
+            }
+        }
+    }
+
+    static func runCLI(_ args: [String]) async throws {
+        switch args[0] {
+        case "--enroll":
+            guard args.count == 4 else {
+                fputs("Usage: CppDictate --enroll <endpoint_url> <device_id> <secret_hex>\n", stderr)
+                exit(2)
+            }
+            try Credentials.save(endpoint: args[1], deviceID: args[2], secretHex: args[3])
+            print("Saved credentials to macOS Keychain (service: \(KeychainStore.service)).")
+        case "--status":
+            guard let creds = Credentials.load() else {
+                print("NOT ENROLLED")
+                exit(1)
+            }
+            let client = DictateAuthClient(creds: creds)
+            let ok = try await client.checkHealth()
+            let sess = try await client.handshake()
+            print("OK endpoint=\(creds.endpoint) device=\(creds.deviceID) health=\(ok) model=\(sess.model) session=\(sess.sessionID)")
+        case "--test":
+            guard let creds = Credentials.load() else {
+                throw AuthError.missingCredentials
+            }
+            let text = args.count > 1
+                ? args.dropFirst().joined(separator: " ")
+                : "if ptr not equals null ptr double amp ptr arrow value double equals 42 open brace return true semicolon close brace"
+            let client = DictateAuthClient(creds: creds)
+            let t0 = Date()
+            let res = try await client.format(text: text, mode: "cpp")
+            let totalMs = Date().timeIntervalSince(t0) * 1000
+            print("MODEL: \(res.model) | SERVER: \(Int(res.latencyMs))ms | TOTAL (incl handshake): \(Int(totalMs))ms")
+            print(res.output)
+        default:
+            print("""
+            CppDictate — minimal native macOS voice-to-C++ client
+              (no args)                                 Launch menu bar app
+              --enroll <url> <device_id> <secret_hex>   Store credentials in Keychain
+              --status                                  Check /healthz + mutual HMAC handshake
+              --test [spoken text]                      Handshake + format test clip
+            """)
+        }
+    }
+}

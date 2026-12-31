@@ -1,0 +1,95 @@
+import AVFoundation
+import Foundation
+
+final class LocalAudioTranscriber: @unchecked Sendable {
+    private var recorder: AVAudioRecorder?
+    private var currentURL: URL?
+
+    static let whisperBin = "/opt/homebrew/bin/whisper-cli"
+    static let defaultModelPath: String = {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        return "\(home)/.local/share/cpp-dictate/models/ggml-small.en-q5_1.bin"
+    }()
+
+    var isRecording: Bool { recorder?.isRecording ?? false }
+
+    func startRecording() throws {
+        let tmpURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cpp-dictate-\(UUID().uuidString).wav")
+        let settings: [String: Any] = [
+            AVFormatIDKey: Int(kAudioFormatLinearPCM),
+            AVSampleRateKey: 16000.0,
+            AVNumberOfChannelsKey: 1,
+            AVLinearPCMBitDepthKey: 16,
+            AVLinearPCMIsFloatKey: false,
+            AVLinearPCMIsBigEndianKey: false,
+        ]
+        let rec = try AVAudioRecorder(url: tmpURL, settings: settings)
+        guard rec.record() else {
+            throw NSError(domain: "Recorder", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "Failed to start microphone recording (check Microphone permission)"
+            ])
+        }
+        self.recorder = rec
+        self.currentURL = tmpURL
+    }
+
+    func cancelRecording() {
+        recorder?.stop()
+        recorder = nil
+        if let url = currentURL {
+            try? FileManager.default.removeItem(at: url)
+            currentURL = nil
+        }
+    }
+
+    func stopAndTranscribe() async throws -> String {
+        guard let rec = recorder, let wavURL = currentURL else {
+            throw NSError(domain: "Recorder", code: 2, userInfo: [NSLocalizedDescriptionKey: "Not recording"])
+        }
+        rec.stop()
+        self.recorder = nil
+        self.currentURL = nil
+        defer { try? FileManager.default.removeItem(at: wavURL) }
+
+        guard FileManager.default.fileExists(atPath: Self.whisperBin) else {
+            throw NSError(domain: "Whisper", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "Missing \(Self.whisperBin) (brew install whisper-cpp)"
+            ])
+        }
+        guard FileManager.default.fileExists(atPath: Self.defaultModelPath) else {
+            throw NSError(domain: "Whisper", code: 2, userInfo: [
+                NSLocalizedDescriptionKey: "Missing model at \(Self.defaultModelPath)"
+            ])
+        }
+
+        return try await Task.detached(priority: .userInitiated) {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: Self.whisperBin)
+            proc.arguments = [
+                "-m", Self.defaultModelPath,
+                "-f", wavURL.path,
+                "-nt",
+                "-np",
+                "-l", "en",
+            ]
+            let outPipe = Pipe()
+            let errPipe = Pipe()
+            proc.standardOutput = outPipe
+            proc.standardError = errPipe
+            try proc.run()
+            proc.waitUntilExit()
+            let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+            let text = (String(data: outData, encoding: .utf8) ?? "")
+                .replacingOccurrences(of: "\n", with: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard proc.terminationStatus == 0 else {
+                let errStr = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                throw NSError(domain: "Whisper", code: Int(proc.terminationStatus), userInfo: [
+                    NSLocalizedDescriptionKey: "whisper-cli failed: \(errStr)"
+                ])
+            }
+            return text
+        }.value
+    }
+}

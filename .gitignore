@@ -1,0 +1,10 @@
+.build/
+.DS_Store
+__pycache__/
+*.pyc
+*.env
+devices.json
+credentials.json
+examples.jsonl
+*.bin
+*.wav
