@@ -74,6 +74,7 @@ final class LocalAudioTranscriber: @unchecked Sendable {
                 "-nt",
                 "-np",
                 "-l", "en",
+                "--prompt", "C++ code dictation: for int i = 0; i < n; ++i; std::vector<int> std::unique_ptr nullptr constexpr noexcept auto& const auto& emplace_back push_back snake_case camelCase pascal_case semicolon open paren close paren open brace close brace double amp double equals not equals arrow colon colon",
             ]
             let outPipe = Pipe()
             let errPipe = Pipe()
@@ -82,7 +83,7 @@ final class LocalAudioTranscriber: @unchecked Sendable {
             try proc.run()
             proc.waitUntilExit()
             let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-            let text = (String(data: outData, encoding: .utf8) ?? "")
+            var text = (String(data: outData, encoding: .utf8) ?? "")
                 .replacingOccurrences(of: "\n", with: " ")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             guard proc.terminationStatus == 0 else {
@@ -90,6 +91,12 @@ final class LocalAudioTranscriber: @unchecked Sendable {
                 throw NSError(domain: "Whisper", code: Int(proc.terminationStatus), userInfo: [
                     NSLocalizedDescriptionKey: "whisper-cli failed: \(errStr)"
                 ])
+            }
+            // Drop Whisper non-speech placeholder tags so they never hit the LLM
+            let lower = text.lowercased()
+            let noise = ["[inaudible]", "[blank_audio]", "[silence]", "[music]", "(silence)", "(inaudible)", "(blank audio)"]
+            if noise.contains(lower) || (text.hasPrefix("[") && text.hasSuffix("]") && text.count < 24) {
+                text = ""
             }
             return text
         }.value

@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import Carbon.HIToolbox
 import Foundation
 
@@ -67,6 +68,10 @@ enum AutoPaster {
         pb.clearContents()
         pb.setString(text, forType: .string)
 
+        // Without Accessibility, CGEvent Cmd+V is silently dropped by macOS —
+        // keep the result on the clipboard instead of restoring the old clipboard.
+        guard AXIsProcessTrusted() else { return }
+
         // Post Cmd+V
         let src = CGEventSource(stateID: .hidSystemState)
         let vKey: CGKeyCode = 9 // 'v'
@@ -81,7 +86,7 @@ enum AutoPaster {
         // Restore previous clipboard shortly after target app reads Cmd+V
         if let saved {
             Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(250))
+                try? await Task.sleep(for: .milliseconds(350))
                 if pb.string(forType: .string) == text {
                     pb.clearContents()
                     pb.setString(saved, forType: .string)

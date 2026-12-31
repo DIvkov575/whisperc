@@ -80,6 +80,12 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DictateLog.write("mic_request granted=\(granted)")
         }
 
+        // Trigger the native macOS Accessibility prompt if not yet trusted
+        if !AXIsProcessTrusted() {
+            let opts = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
+            _ = AXIsProcessTrustedWithOptions(opts)
+        }
+
         // Ctrl+Option+Shift+Space -> C++ Dictation toggle
         hotkeys.register(
             id: 1,
