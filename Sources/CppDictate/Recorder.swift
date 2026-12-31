@@ -51,6 +51,8 @@ final class LocalAudioTranscriber: @unchecked Sendable {
         self.recorder = nil
         self.currentURL = nil
         defer { try? FileManager.default.removeItem(at: wavURL) }
+        let fileSize = (try? FileManager.default.attributesOfItem(atPath: wavURL.path)[.size] as? Int) ?? 0
+        DictateLog.write("audio_stopped bytes=\(fileSize)")
 
         guard FileManager.default.fileExists(atPath: Self.whisperBin) else {
             throw NSError(domain: "Whisper", code: 1, userInfo: [

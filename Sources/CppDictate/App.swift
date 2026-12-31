@@ -1,10 +1,31 @@
 import AppKit
+import ApplicationServices
 import AVFoundation
 import Carbon.HIToolbox
 import Foundation
 
+enum DictateLog {
+    static let url: URL = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Logs/cpp-dictate.log")
+
+    static func write(_ msg: String) {
+        let ts = ISO8601DateFormatter().string(from: Date())
+        let line = "[\(ts)] \(msg)\n"
+        guard let data = line.data(using: .utf8) else { return }
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if FileManager.default.fileExists(atPath: url.path),
+           let fh = try? FileHandle(forWritingTo: url) {
+            fh.seekToEndOfFile()
+            fh.write(data)
+            try? fh.close()
+        } else {
+            try? data.write(to: url)
+        }
+    }
+}
+
 @MainActor
-final class MenuBarController: NSObject, NSApplicationDelegate {
+final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     private let hotkeys = GlobalHotkeys()
     private let transcriber = LocalAudioTranscriber()
@@ -13,6 +34,7 @@ final class MenuBarController: NSObject, NSApplicationDelegate {
     private var busy = false
 
     private let statusLine = NSMenuItem(title: "Status: Ready", action: nil, keyEquivalent: "")
+    private let permsLine = NSMenuItem(title: "Permissions: checking...", action: #selector(openAccessibility), keyEquivalent: "")
     private let lastLine = NSMenuItem(title: "Last: —", action: nil, keyEquivalent: "")
     private let serverLine = NSMenuItem(title: "Server: —", action: nil, keyEquivalent: "")
 
@@ -29,10 +51,13 @@ final class MenuBarController: NSObject, NSApplicationDelegate {
         setIcon("chevron.left.forwardslash.chevron.right", tint: nil)
 
         let menu = NSMenu()
+        menu.delegate = self
         statusLine.isEnabled = false
         lastLine.isEnabled = false
         serverLine.isEnabled = false
+        permsLine.target = self
         menu.addItem(statusLine)
+        menu.addItem(permsLine)
         menu.addItem(serverLine)
         menu.addItem(lastLine)
         menu.addItem(.separator())
@@ -46,10 +71,13 @@ final class MenuBarController: NSObject, NSApplicationDelegate {
         quitItem.target = self
         menu.addItem(quitItem)
         statusItem.menu = menu
+        refreshPermsLine()
+        DictateLog.write("launched ax=\(AXIsProcessTrusted()) mic=\(AVCaptureDevice.authorizationStatus(for: .audio).rawValue) default_mic=\(AVCaptureDevice.default(for: .audio)?.localizedName ?? "none")")
 
         // Request mic permission politely on first launch (Swift 6 safe)
         Task.detached {
-            _ = await AVCaptureDevice.requestAccess(for: .audio)
+            let granted = await AVCaptureDevice.requestAccess(for: .audio)
+            DictateLog.write("mic_request granted=\(granted)")
         }
 
         // Ctrl+Option+Shift+Space -> C++ Dictation toggle
@@ -69,6 +97,25 @@ final class MenuBarController: NSObject, NSApplicationDelegate {
             self?.toggleRecording(mode: "raw")
         }
         // NOTE: Esc (id: 3) is ONLY registered while recording is active so it never swallows Esc globally.
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        refreshPermsLine()
+    }
+
+    private func refreshPermsLine() {
+        let micOk = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+        let axOk = AXIsProcessTrusted()
+        let mic = micOk ? "OK" : "MISSING"
+        let ax = axOk ? "OK" : "MISSING"
+        permsLine.title = "Mic: \(mic) | Paste(AX): \(ax)"
+        permsLine.isEnabled = !axOk
+    }
+
+    @objc private func openAccessibility() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+            NSWorkspace.shared.open(url)
+        }
     }
 
     private func enableEscapeCancel() {
@@ -109,29 +156,35 @@ final class MenuBarController: NSObject, NSApplicationDelegate {
                 }
                 do {
                     let rawText = try await transcriber.stopAndTranscribe()
+                    DictateLog.write("transcribed mode=\(modeToUse) len=\(rawText.count) raw=\(rawText.debugDescription)")
                     guard !rawText.isEmpty else {
                         statusLine.title = "Status: Empty audio"
                         return
                     }
+                    let axOk = AXIsProcessTrusted()
                     if modeToUse == "raw" || client == nil {
                         AutoPaster.paste(rawText)
+                        DictateLog.write("pasted raw ax=\(axOk)")
                         lastLine.title = "Last (raw): \(rawText.prefix(40))"
-                        statusLine.title = client == nil ? "Status: Ready (not enrolled)" : "Status: Ready"
+                        statusLine.title = !axOk ? "Status: Copied (grant Accessibility to paste)" : (client == nil ? "Status: Ready (not enrolled)" : "Status: Ready")
                         return
                     }
                     statusLine.title = "Status: Formatting..."
                     do {
                         let res = try await client!.format(text: rawText, mode: "cpp")
                         AutoPaster.paste(res.output)
+                        DictateLog.write("formatted ms=\(Int(res.latencyMs)) ax=\(axOk) out=\(res.output.debugDescription)")
                         lastLine.title = "Last (\(Int(res.latencyMs))ms): \(res.output.prefix(40))"
-                        statusLine.title = "Status: Ready"
+                        statusLine.title = axOk ? "Status: Ready" : "Status: Copied (grant Accessibility to paste)"
                     } catch {
                         // Safe fallback: paste raw transcript if server/auth unavailable
                         AutoPaster.paste(rawText)
+                        DictateLog.write("format_error=\(error.localizedDescription) ax=\(axOk)")
                         lastLine.title = "Last (fallback): \(rawText.prefix(36))"
                         statusLine.title = "Status: Server error (\(error.localizedDescription.prefix(32)))"
                     }
                 } catch {
+                    DictateLog.write("transcribe_error=\(error.localizedDescription)")
                     statusLine.title = "Status: Error (\(error.localizedDescription.prefix(36)))"
                 }
             }
