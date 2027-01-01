@@ -75,6 +75,16 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshPermsLine()
         DictateLog.write("launched ax=\(AXIsProcessTrusted()) mic=\(AVCaptureDevice.authorizationStatus(for: .audio).rawValue) default_mic=\(AVCaptureDevice.default(for: .audio)?.localizedName ?? "none")")
 
+        // Warm local whisper-server + pre-warm mutual HMAC session on launch
+        transcriber.startServer()
+        if let client {
+            Task.detached {
+                if let s = try? await client.handshake() {
+                    DictateLog.write("session_prewarmed model=\(s.model)")
+                }
+            }
+        }
+
         // Request mic permission politely on first launch (Swift 6 safe)
         Task.detached {
             let granted = await AVCaptureDevice.requestAccess(for: .audio)
@@ -234,6 +244,7 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func quitApp() {
+        transcriber.stopServer()
         fnMonitor?.stop()
         hotkeys.unregisterAll()
         NSApp.terminate(nil)

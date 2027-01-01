@@ -4,8 +4,8 @@ set -euo pipefail
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_PATH="/Applications/CppDictate.app"
 MODEL_DIR="$HOME/.local/share/cpp-dictate/models"
-MODEL_PATH="$MODEL_DIR/ggml-small.en-q5_1.bin"
-MODEL_URL="https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en-q5_1.bin"
+MODEL_PATH="$MODEL_DIR/ggml-large-v3-turbo-q5_0.bin"
+MODEL_URL="https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin"
 CRED_DIR="$HOME/.config/cpp-dictate"
 CRED_FILE="$CRED_DIR/credentials.json"
 ENDPOINT="${CPP_DICTATE_ENDPOINT:-http://100.122.37.56:8015}"
@@ -29,7 +29,7 @@ fi
 
 # 2. Local Whisper model (Metal)
 if [ ! -f "$MODEL_PATH" ]; then
-    echo "==> Downloading local Whisper model (ggml-small.en-q5_1.bin, ~181 MB)..."
+    echo "==> Downloading local Whisper model (ggml-large-v3-turbo-q5_0.bin, ~547 MB)..."
     mkdir -p "$MODEL_DIR"
     curl -fL -o "$MODEL_PATH" "$MODEL_URL"
 else

@@ -511,18 +511,19 @@ def make_handler(cfg: Config):
                     "model": cfg.model,
                     "messages": [{"role": "user", "content": text}],
                     "stream": False,
+                    "keep_alive": os.environ.get("DICTATE_KEEP_ALIVE", "60m"),
                 }).encode("utf-8")
                 t0 = time.perf_counter()
                 try:
                     req = urllib.request.Request(
-                        f"{cfg.ollama_url}/v1/chat/completions",
+                        f"{cfg.ollama_url}/api/chat",
                         data=payload,
                         headers={"Content-Type": "application/json"},
                         method="POST",
                     )
                     with urllib.request.urlopen(req, timeout=60) as resp:
                         out_json = json.loads(resp.read().decode("utf-8"))
-                    output = out_json["choices"][0]["message"]["content"]
+                    output = out_json["message"]["content"]
                 except Exception as exc:
                     _log("error", "ollama_error", device_id=device_id, err=type(exc).__name__)
                     self._send_json(502, {"error": "upstream_unavailable"})

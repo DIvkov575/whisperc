@@ -184,7 +184,7 @@ final class FnHotkeyMonitor {
             debounceTask?.cancel()
             let mode = currentHoldMode
             debounceTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .milliseconds(120))
+                try? await Task.sleep(for: .milliseconds(50))
                 guard let self, !Task.isCancelled, self.fnDown, !self.fnComboUsed, !self.isRecording() else { return }
                 self.startedByCurrentHold = true
                 self.onStart(self.currentHoldMode)
