@@ -71,6 +71,8 @@ cat > "$APP_PATH/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 codesign --force --sign - "$APP_PATH"
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP_PATH" >/dev/null 2>&1 || true
+mdimport -i "$APP_PATH" >/dev/null 2>&1 || true
 echo "==> Installed $APP_PATH ($(du -sh "$APP_PATH" | cut -f1))"
 
 # 4. Credentials (0600 file inside 0700 dir; avoids Keychain ACL prompts on ad-hoc rebuilds)
