@@ -114,13 +114,15 @@ if [ "$INSTALL_LAUNCH_AGENT" = "1" ]; then
     <key>Label</key><string>com.dmitriy.cpp-dictate</string>
     <key>ProgramArguments</key>
     <array>
-        <string>/Applications/CppDictate.app/Contents/MacOS/CppDictate</string>
+        <string>/usr/bin/open</string>
+        <string>-a</string>
+        <string>/Applications/CppDictate.app</string>
     </array>
     <key>RunAtLoad</key><true/>
-    <key>KeepAlive</key><false/>
 </dict>
 </plist>
 PLIST
+    tccutil reset Accessibility com.dmitriy.cpp-dictate >/dev/null 2>&1 || true
     launchctl bootout "gui/$(id -u)/com.dmitriy.cpp-dictate" 2>/dev/null || true
     launchctl bootstrap "gui/$(id -u)" "$PLIST_PATH"
     echo "==> LaunchAgent installed & started ($PLIST_PATH)"
