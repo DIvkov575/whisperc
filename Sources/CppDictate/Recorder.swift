@@ -43,7 +43,7 @@ final class LocalAudioTranscriber: @unchecked Sendable {
         }
     }
 
-    func stopAndTranscribe() async throws -> String {
+    func stopAndTranscribe(cppPrompt: Bool = false) async throws -> String {
         guard let rec = recorder, let wavURL = currentURL else {
             throw NSError(domain: "Recorder", code: 2, userInfo: [NSLocalizedDescriptionKey: "Not recording"])
         }
@@ -65,17 +65,24 @@ final class LocalAudioTranscriber: @unchecked Sendable {
             ])
         }
 
+        let prompt = cppPrompt
+            ? "C++ code dictation: for int i = 0; i < n; ++i; std::vector<int> std::unique_ptr nullptr constexpr noexcept auto& const auto& emplace_back push_back snake_case camelCase pascal_case semicolon open paren close paren open brace close brace double amp double equals not equals arrow colon colon"
+            : nil
+
         return try await Task.detached(priority: .userInitiated) {
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: Self.whisperBin)
-            proc.arguments = [
+            var args = [
                 "-m", Self.defaultModelPath,
                 "-f", wavURL.path,
                 "-nt",
                 "-np",
                 "-l", "en",
-                "--prompt", "C++ code dictation: for int i = 0; i < n; ++i; std::vector<int> std::unique_ptr nullptr constexpr noexcept auto& const auto& emplace_back push_back snake_case camelCase pascal_case semicolon open paren close paren open brace close brace double amp double equals not equals arrow colon colon",
             ]
+            if let prompt {
+                args.append(contentsOf: ["--prompt", prompt])
+            }
+            proc.arguments = args
             let outPipe = Pipe()
             let errPipe = Pipe()
             proc.standardOutput = outPipe

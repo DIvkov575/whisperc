@@ -70,7 +70,7 @@ final class FnHotkeyMonitor {
     private var fnDown = false
     private var fnDownTime: Date?
     private var fnComboUsed = false
-    private var currentHoldMode: String = "cpp"
+    private var currentHoldMode: String = "raw"
     private var startedByCurrentHold = false
     private var latched = false
     private var debounceTask: Task<Void, Never>?
@@ -153,11 +153,11 @@ final class FnHotkeyMonitor {
         let hasShift = flags.contains(.shift)
         let hasOtherMod = flags.contains(.command) || flags.contains(.control) || flags.contains(.option)
 
-        // Allow pressing Shift right after Fn (within first 250ms) to select Fn+Shift (raw)
+        // Allow pressing Shift right after Fn (within first 250ms) to select Fn+Shift (cpp)
         if fnDown && nowFn && keyCode != UInt16(kVK_Function) {
-            if let t = fnDownTime, Date().timeIntervalSince(t) < 0.25 && hasShift && currentHoldMode != "raw" {
-                currentHoldMode = "raw"
-                onModeChange("raw")
+            if let t = fnDownTime, Date().timeIntervalSince(t) < 0.25 && hasShift && currentHoldMode != "cpp" {
+                currentHoldMode = "cpp"
+                onModeChange("cpp")
             }
             return
         }
@@ -171,7 +171,7 @@ final class FnHotkeyMonitor {
             fnDown = true
             fnComboUsed = false
             fnDownTime = Date()
-            currentHoldMode = hasShift ? "raw" : "cpp"
+            currentHoldMode = hasShift ? "cpp" : "raw"
 
             if latched && isRecording() {
                 latched = false

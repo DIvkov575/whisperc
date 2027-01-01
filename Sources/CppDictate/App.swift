@@ -62,8 +62,8 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(serverLine)
         menu.addItem(lastLine)
         menu.addItem(.separator())
-        menu.addItem(withTitle: "C++ Dictate: Fn (hold or tap)", action: nil, keyEquivalent: "").isEnabled = false
-        menu.addItem(withTitle: "Raw Dictate: Fn+Shift (hold or tap)", action: nil, keyEquivalent: "").isEnabled = false
+        menu.addItem(withTitle: "Raw Dictate: Fn (hold or tap)", action: nil, keyEquivalent: "").isEnabled = false
+        menu.addItem(withTitle: "C++ Dictate: Fn+Shift (hold or tap)", action: nil, keyEquivalent: "").isEnabled = false
         menu.addItem(.separator())
         let testItem = NSMenuItem(title: "Test Mutual Handshake", action: #selector(testHandshake), keyEquivalent: "t")
         testItem.target = self
@@ -87,7 +87,7 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             _ = AXIsProcessTrustedWithOptions(opts)
         }
 
-        // Fn = C++ Dictate, Fn+Shift = Raw Dictate (hold-to-talk >=350ms, or tap to toggle)
+        // Fn = Raw Dictate, Fn+Shift = C++ Dictate (hold-to-talk >=350ms, or tap to toggle)
         let monitor = FnHotkeyMonitor(
             isRecording: { [weak self] in self?.transcriber.isRecording ?? false },
             onStart: { [weak self] mode in self?.startRecording(mode: mode) },
@@ -182,7 +182,7 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.setIcon("chevron.left.forwardslash.chevron.right", tint: nil)
             }
             do {
-                let rawText = try await transcriber.stopAndTranscribe()
+                let rawText = try await transcriber.stopAndTranscribe(cppPrompt: modeToUse == "cpp")
                 DictateLog.write("transcribed mode=\(modeToUse) len=\(rawText.count) raw=\(rawText.debugDescription)")
                 guard !rawText.isEmpty else {
                     statusLine.title = "Status: Empty audio"

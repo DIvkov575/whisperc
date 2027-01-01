@@ -24,8 +24,8 @@ Override defaults with env vars: `CPP_DICTATE_ENDPOINT`, `CPP_DICTATE_DEVICE_ID`
 
 | Hotkey | Action |
 |---|---|
-| `Fn` | C++ dictation (hold-to-talk ≥350ms, or tap to toggle hands-free) |
-| `Fn+Shift` | Raw dictation (hold-to-talk ≥350ms, or tap to toggle; skips server) |
+| `Fn` | Raw dictation (hold-to-talk ≥350ms, or tap to toggle hands-free; local Whisper only) |
+| `Fn+Shift` | C++ dictation (hold-to-talk ≥350ms, or tap to toggle; formatted via `chud-dictated`) |
 | `Esc` | Cancel active recording (only captured while recording) |
 
 Falls back to pasting raw transcript if the server or auth is unreachable.

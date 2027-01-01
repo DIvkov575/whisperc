@@ -132,4 +132,4 @@ echo "==> Verifying /healthz + mutual HMAC handshake..."
 "$APP_PATH/Contents/MacOS/CppDictate" --status
 echo "==> Running end-to-end formatting smoke test..."
 "$APP_PATH/Contents/MacOS/CppDictate" --test "int snake case my val equals 42 semicolon"
-echo "==> Done. Menu bar icon '</>' is live. Hotkeys: Fn (C++), Fn+Shift (raw), Esc (cancel while recording)."
+echo "==> Done. Menu bar icon '</>' is live. Hotkeys: Fn (raw), Fn+Shift (C++), Esc (cancel while recording)."
