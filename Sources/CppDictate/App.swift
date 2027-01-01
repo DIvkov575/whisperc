@@ -28,6 +28,7 @@ enum DictateLog {
 final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     private let hotkeys = GlobalHotkeys()
+    private var fnMonitor: FnHotkeyMonitor?
     private let transcriber = LocalAudioTranscriber()
     private var client: DictateAuthClient?
     private var activeMode: String = "cpp"
@@ -61,8 +62,8 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(serverLine)
         menu.addItem(lastLine)
         menu.addItem(.separator())
-        menu.addItem(withTitle: "C++ Dictate: Ctrl+Opt+Shift+Space", action: nil, keyEquivalent: "").isEnabled = false
-        menu.addItem(withTitle: "Raw Dictate: Ctrl+Opt+Space", action: nil, keyEquivalent: "").isEnabled = false
+        menu.addItem(withTitle: "C++ Dictate: Fn (hold or tap)", action: nil, keyEquivalent: "").isEnabled = false
+        menu.addItem(withTitle: "Raw Dictate: Fn+Shift (hold or tap)", action: nil, keyEquivalent: "").isEnabled = false
         menu.addItem(.separator())
         let testItem = NSMenuItem(title: "Test Mutual Handshake", action: #selector(testHandshake), keyEquivalent: "t")
         testItem.target = self
@@ -86,22 +87,22 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             _ = AXIsProcessTrustedWithOptions(opts)
         }
 
-        // Ctrl+Option+Shift+Space -> C++ Dictation toggle
-        hotkeys.register(
-            id: 1,
-            keyCode: UInt32(kVK_Space),
-            modifiers: UInt32(controlKey | optionKey | shiftKey)
-        ) { [weak self] in
-            self?.toggleRecording(mode: "cpp")
-        }
-        // Ctrl+Option+Space -> Raw Dictation toggle
-        hotkeys.register(
-            id: 2,
-            keyCode: UInt32(kVK_Space),
-            modifiers: UInt32(controlKey | optionKey)
-        ) { [weak self] in
-            self?.toggleRecording(mode: "raw")
-        }
+        // Fn = C++ Dictate, Fn+Shift = Raw Dictate (hold-to-talk >=350ms, or tap to toggle)
+        let monitor = FnHotkeyMonitor(
+            isRecording: { [weak self] in self?.transcriber.isRecording ?? false },
+            onStart: { [weak self] mode in self?.startRecording(mode: mode) },
+            onStop: { [weak self] in self?.stopAndProcess() },
+            onCancel: { [weak self] in self?.cancelRecording() },
+            onModeChange: { [weak self] mode in
+                guard let self else { return }
+                self.activeMode = mode
+                if self.transcriber.isRecording {
+                    self.statusLine.title = mode == "cpp" ? "Status: Recording (C++)..." : "Status: Recording (raw)..."
+                }
+            }
+        )
+        monitor.start()
+        self.fnMonitor = monitor
         // NOTE: Esc (id: 3) is ONLY registered while recording is active so it never swallows Esc globally.
     }
 
@@ -126,17 +127,21 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func enableEscapeCancel() {
         hotkeys.register(id: 3, keyCode: UInt32(kVK_Escape), modifiers: 0) { [weak self] in
-            guard let self else { return }
-            self.disableEscapeCancel()
-            guard self.transcriber.isRecording else { return }
-            self.transcriber.cancelRecording()
-            self.statusLine.title = "Status: Cancelled"
-            self.setIcon("chevron.left.forwardslash.chevron.right", tint: nil)
+            self?.cancelRecording()
         }
     }
 
     private func disableEscapeCancel() {
         hotkeys.unregister(id: 3)
+    }
+
+    private func cancelRecording() {
+        disableEscapeCancel()
+        fnMonitor?.resetLatched()
+        guard transcriber.isRecording else { return }
+        transcriber.cancelRecording()
+        statusLine.title = "Status: Cancelled"
+        setIcon("chevron.left.forwardslash.chevron.right", tint: nil)
     }
 
     private func setIcon(_ symbol: String, tint: NSColor?) {
@@ -147,63 +152,67 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         btn.contentTintColor = tint
     }
 
-    private func toggleRecording(mode: String) {
-        if busy { return }
-        if transcriber.isRecording {
+    private func startRecording(mode: String) {
+        if busy || transcriber.isRecording { return }
+        activeMode = mode
+        do {
+            try transcriber.startRecording()
+            enableEscapeCancel()
+            statusLine.title = mode == "cpp" ? "Status: Recording (C++)..." : "Status: Recording (raw)..."
+            setIcon("mic.fill", tint: .systemRed)
+        } catch {
             disableEscapeCancel()
-            busy = true
-            let modeToUse = activeMode
-            statusLine.title = "Status: Transcribing..."
-            setIcon("waveform", tint: .systemOrange)
-            Task {
-                defer {
-                    self.busy = false
-                    self.setIcon("chevron.left.forwardslash.chevron.right", tint: nil)
-                }
-                do {
-                    let rawText = try await transcriber.stopAndTranscribe()
-                    DictateLog.write("transcribed mode=\(modeToUse) len=\(rawText.count) raw=\(rawText.debugDescription)")
-                    guard !rawText.isEmpty else {
-                        statusLine.title = "Status: Empty audio"
-                        return
-                    }
-                    let axOk = AXIsProcessTrusted()
-                    if modeToUse == "raw" || client == nil {
-                        AutoPaster.paste(rawText)
-                        DictateLog.write("pasted raw ax=\(axOk)")
-                        lastLine.title = "Last (raw): \(rawText.prefix(40))"
-                        statusLine.title = !axOk ? "Status: Copied (grant Accessibility to paste)" : (client == nil ? "Status: Ready (not enrolled)" : "Status: Ready")
-                        return
-                    }
-                    statusLine.title = "Status: Formatting..."
-                    do {
-                        let res = try await client!.format(text: rawText, mode: "cpp")
-                        AutoPaster.paste(res.output)
-                        DictateLog.write("formatted ms=\(Int(res.latencyMs)) ax=\(axOk) out=\(res.output.debugDescription)")
-                        lastLine.title = "Last (\(Int(res.latencyMs))ms): \(res.output.prefix(40))"
-                        statusLine.title = axOk ? "Status: Ready" : "Status: Copied (grant Accessibility to paste)"
-                    } catch {
-                        // Safe fallback: paste raw transcript if server/auth unavailable
-                        AutoPaster.paste(rawText)
-                        DictateLog.write("format_error=\(error.localizedDescription) ax=\(axOk)")
-                        lastLine.title = "Last (fallback): \(rawText.prefix(36))"
-                        statusLine.title = "Status: Server error (\(error.localizedDescription.prefix(32)))"
-                    }
-                } catch {
-                    DictateLog.write("transcribe_error=\(error.localizedDescription)")
-                    statusLine.title = "Status: Error (\(error.localizedDescription.prefix(36)))"
-                }
+            fnMonitor?.resetLatched()
+            DictateLog.write("mic_start_error=\(error.localizedDescription)")
+            statusLine.title = "Status: Mic error"
+        }
+    }
+
+    private func stopAndProcess() {
+        if busy || !transcriber.isRecording { return }
+        disableEscapeCancel()
+        fnMonitor?.resetLatched()
+        busy = true
+        let modeToUse = activeMode
+        statusLine.title = "Status: Transcribing..."
+        setIcon("waveform", tint: .systemOrange)
+        Task {
+            defer {
+                self.busy = false
+                self.setIcon("chevron.left.forwardslash.chevron.right", tint: nil)
             }
-        } else {
-            activeMode = mode
             do {
-                try transcriber.startRecording()
-                enableEscapeCancel()
-                statusLine.title = mode == "cpp" ? "Status: Recording (C++)..." : "Status: Recording (raw)..."
-                setIcon("mic.fill", tint: .systemRed)
+                let rawText = try await transcriber.stopAndTranscribe()
+                DictateLog.write("transcribed mode=\(modeToUse) len=\(rawText.count) raw=\(rawText.debugDescription)")
+                guard !rawText.isEmpty else {
+                    statusLine.title = "Status: Empty audio"
+                    return
+                }
+                let axOk = AXIsProcessTrusted()
+                if modeToUse == "raw" || client == nil {
+                    AutoPaster.paste(rawText)
+                    DictateLog.write("pasted raw ax=\(axOk)")
+                    lastLine.title = "Last (raw): \(rawText.prefix(40))"
+                    statusLine.title = !axOk ? "Status: Copied (grant Accessibility to paste)" : (client == nil ? "Status: Ready (not enrolled)" : "Status: Ready")
+                    return
+                }
+                statusLine.title = "Status: Formatting..."
+                do {
+                    let res = try await client!.format(text: rawText, mode: "cpp")
+                    AutoPaster.paste(res.output)
+                    DictateLog.write("formatted ms=\(Int(res.latencyMs)) ax=\(axOk) out=\(res.output.debugDescription)")
+                    lastLine.title = "Last (\(Int(res.latencyMs))ms): \(res.output.prefix(40))"
+                    statusLine.title = axOk ? "Status: Ready" : "Status: Copied (grant Accessibility to paste)"
+                } catch {
+                    // Safe fallback: paste raw transcript if server/auth unavailable
+                    AutoPaster.paste(rawText)
+                    DictateLog.write("format_error=\(error.localizedDescription) ax=\(axOk)")
+                    lastLine.title = "Last (fallback): \(rawText.prefix(36))"
+                    statusLine.title = "Status: Server error (\(error.localizedDescription.prefix(32)))"
+                }
             } catch {
-                disableEscapeCancel()
-                statusLine.title = "Status: Mic error"
+                DictateLog.write("transcribe_error=\(error.localizedDescription)")
+                statusLine.title = "Status: Error (\(error.localizedDescription.prefix(36)))"
             }
         }
     }
@@ -225,6 +234,7 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func quitApp() {
+        fnMonitor?.stop()
         hotkeys.unregisterAll()
         NSApp.terminate(nil)
     }

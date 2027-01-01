@@ -60,6 +60,169 @@ final class GlobalHotkeys {
     }
 }
 
+@MainActor
+final class FnHotkeyMonitor {
+    private var globalFlagsMonitor: Any?
+    private var localFlagsMonitor: Any?
+    private var globalKeyMonitor: Any?
+    private var localKeyMonitor: Any?
+
+    private var fnDown = false
+    private var fnDownTime: Date?
+    private var fnComboUsed = false
+    private var currentHoldMode: String = "cpp"
+    private var startedByCurrentHold = false
+    private var latched = false
+    private var debounceTask: Task<Void, Never>?
+
+    private let onStart: (String) -> Void
+    private let onStop: () -> Void
+    private let onCancel: () -> Void
+    private let onModeChange: (String) -> Void
+    private let isRecording: () -> Bool
+
+    init(
+        isRecording: @escaping () -> Bool,
+        onStart: @escaping (String) -> Void,
+        onStop: @escaping () -> Void,
+        onCancel: @escaping () -> Void,
+        onModeChange: @escaping (String) -> Void
+    ) {
+        self.isRecording = isRecording
+        self.onStart = onStart
+        self.onStop = onStop
+        self.onCancel = onCancel
+        self.onModeChange = onModeChange
+    }
+
+    func start() {
+        stop()
+        globalFlagsMonitor = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+            let keyCode = event.keyCode
+            let flags = event.modifierFlags
+            Task { @MainActor in self?.handleFlags(keyCode: keyCode, flags: flags) }
+        }
+        localFlagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+            let keyCode = event.keyCode
+            let flags = event.modifierFlags
+            Task { @MainActor in self?.handleFlags(keyCode: keyCode, flags: flags) }
+            return event
+        }
+        globalKeyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            let keyCode = event.keyCode
+            Task { @MainActor in self?.handleKeyDown(keyCode: keyCode) }
+        }
+        localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            let keyCode = event.keyCode
+            Task { @MainActor in self?.handleKeyDown(keyCode: keyCode) }
+            return event
+        }
+    }
+
+    func stop() {
+        debounceTask?.cancel()
+        debounceTask = nil
+        if let m = globalFlagsMonitor { NSEvent.removeMonitor(m); globalFlagsMonitor = nil }
+        if let m = localFlagsMonitor { NSEvent.removeMonitor(m); localFlagsMonitor = nil }
+        if let m = globalKeyMonitor { NSEvent.removeMonitor(m); globalKeyMonitor = nil }
+        if let m = localKeyMonitor { NSEvent.removeMonitor(m); localKeyMonitor = nil }
+    }
+
+    func resetLatched() {
+        latched = false
+        startedByCurrentHold = false
+        debounceTask?.cancel()
+        debounceTask = nil
+    }
+
+    private func handleKeyDown(keyCode: UInt16) {
+        if fnDown && !latched {
+            // Another key pressed while holding Fn (e.g. Fn+Delete, Fn+Arrow) -> not dictation
+            fnComboUsed = true
+            debounceTask?.cancel()
+            debounceTask = nil
+            if startedByCurrentHold && isRecording() {
+                startedByCurrentHold = false
+                onCancel()
+            }
+        }
+    }
+
+    private func handleFlags(keyCode: UInt16, flags: NSEvent.ModifierFlags) {
+        let nowFn = flags.contains(.function)
+        let hasShift = flags.contains(.shift)
+        let hasOtherMod = flags.contains(.command) || flags.contains(.control) || flags.contains(.option)
+
+        // Allow pressing Shift right after Fn (within first 250ms) to select Fn+Shift (raw)
+        if fnDown && nowFn && keyCode != UInt16(kVK_Function) {
+            if let t = fnDownTime, Date().timeIntervalSince(t) < 0.25 && hasShift && currentHoldMode != "raw" {
+                currentHoldMode = "raw"
+                onModeChange("raw")
+            }
+            return
+        }
+
+        // Only react to the actual Fn / Globe key transitions (arrow keys also set .function)
+        guard keyCode == UInt16(kVK_Function) else { return }
+
+        if nowFn && !fnDown {
+            // Fn pressed
+            if hasOtherMod { return }
+            fnDown = true
+            fnComboUsed = false
+            fnDownTime = Date()
+            currentHoldMode = hasShift ? "raw" : "cpp"
+
+            if latched && isRecording() {
+                latched = false
+                startedByCurrentHold = false
+                onStop()
+                return
+            }
+
+            startedByCurrentHold = false
+            debounceTask?.cancel()
+            let mode = currentHoldMode
+            debounceTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(120))
+                guard let self, !Task.isCancelled, self.fnDown, !self.fnComboUsed, !self.isRecording() else { return }
+                self.startedByCurrentHold = true
+                self.onStart(self.currentHoldMode)
+            }
+            _ = mode
+        } else if !nowFn && fnDown {
+            // Fn released
+            fnDown = false
+            let elapsed = fnDownTime.map { Date().timeIntervalSince($0) } ?? 0
+            fnDownTime = nil
+            debounceTask?.cancel()
+            debounceTask = nil
+
+            if fnComboUsed {
+                fnComboUsed = false
+                startedByCurrentHold = false
+                return
+            }
+
+            if startedByCurrentHold && isRecording() {
+                if elapsed >= 0.35 {
+                    // Hold-to-talk release -> stop & paste
+                    startedByCurrentHold = false
+                    onStop()
+                } else {
+                    // Quick tap -> keep recording hands-free until next Fn press
+                    startedByCurrentHold = false
+                    latched = true
+                }
+            } else if !isRecording() && elapsed < 0.35 {
+                // Ultra-quick tap (<120ms) -> start hands-free toggle immediately
+                latched = true
+                onStart(currentHoldMode)
+            }
+        }
+    }
+}
+
 enum AutoPaster {
     @MainActor
     static func paste(_ text: String) {

@@ -24,9 +24,9 @@ Override defaults with env vars: `CPP_DICTATE_ENDPOINT`, `CPP_DICTATE_DEVICE_ID`
 
 | Hotkey | Action |
 |---|---|
-| `Ctrl+Option+Shift+Space` | Toggle C++ dictation (local Metal Whisper → authenticated `chud-dictated` → auto-paste) |
-| `Ctrl+Option+Space` | Toggle raw dictation (skips server) |
-| `Esc` | Cancel active recording |
+| `Fn` | C++ dictation (hold-to-talk ≥350ms, or tap to toggle hands-free) |
+| `Fn+Shift` | Raw dictation (hold-to-talk ≥350ms, or tap to toggle; skips server) |
+| `Esc` | Cancel active recording (only captured while recording) |
 
 Falls back to pasting raw transcript if the server or auth is unreachable.
 
